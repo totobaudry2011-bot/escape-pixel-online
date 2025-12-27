@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Escape Pixel Online</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<script src="/socket.io/socket.io.js"></script>
+<style>
+    body { margin:0; background:#111; overflow:hidden; font-family: sans-serif; user-select: none; }
+    canvas { display:block; margin:auto; background:#222; touch-action: none; }
+    #ui { position: absolute; top: 10px; left: 10px; color: white; pointer-events: none; font-size: 18px; }
+    #sprint-container {
+        position: absolute; bottom: 20px; right: 180px;
+        display: flex; flex-direction: column; align-items: center; gap: 10px;
+    }
+    #stamina-bar-bg { width: 80px; height: 10px; background: #444; border: 1px solid white; border-radius: 5px; overflow: hidden; }
+    #stamina-bar-fill { width: 100%; height: 100%; background: #ffcc00; transition: width 0.1s; }
+    #sprint-btn { 
+        width: 70px; height: 70px; border-radius: 50%; 
+        background: rgba(255, 0, 0, 0.5); color: white; 
+        display: flex; align-items: center; justify-content: center;
+        border: 2px solid white; font-weight: bold; font-size: 12px; touch-action: none;
+    }
+</style>
+</head>
+<body>
+<div id="ui">Connecté en tant que: <span id="role">Fuyard</span></div>
+
+<div id="sprint-container">
+    <div id="stamina-bar-bg"><div id="stamina-bar-fill"></div></div>
+    <div id="sprint-btn">SPRINT</div>
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+const socket = io(); // Connexion au serveur
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const roleEl = document.getElementById("role");
+const sprintBtn = document.getElementById("sprint-btn");
+const staminaFill = document.getElementById("stamina-bar-fill");
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+/* ====== Variables de jeu ====== */
+let otherPlayers = {}; // Stocke les autres Bros connectés
+const myPlayer = { 
+    x: Math.random() * canvas.width, 
+    y: Math.random() * canvas.height, 
+    size: 30, color: "lime", 
+    speed: 3, baseSpeed: 3, sprintSpeed: 7,
+    stamina: 100, maxStamina: 100,
+    role: 'fugitive'
+};
+
+const keys = {};
+let isSprinting = false;
+let touchStart = null;
+let touchCurrent = null;
+
+/* ====== Réception des données Serveur ====== */
+socket.on('currentPlayers', (players) => {
+    otherPlayers = players;
+    // On retire notre propre ID de la liste des "autres"
+    delete otherPlayers[socket.id];
+});
+
+socket.on('newPlayer', (playerInfo) => {
+    otherPlayers[playerInfo.id] = playerInfo;
+});
+
+socket.on('playerMoved', (playerInfo) => {
+    otherPlayers[playerInfo.id] = playerInfo;
+});
+
+socket.on('disconnectPlayer', (id) => {
+    delete otherPlayers[id];
+});
+
+/* ====== Contrôles & Inputs ====== */
+sprintBtn.addEventListener("touchstart", (e) => { e.preventDefault(); isSprinting = true; });
+sprintBtn.addEventListener("touchend", () => { isSprinting = false; });
+window.addEventListener("keydown", e => keys[e.key] = true);
+window.addEventListener("keyup", e => keys[e.key] = false);
+
+canvas.addEventListener("touchstart", e => {
+    if(e.touches[0].clientX > 120) touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+});
+canvas.addEventListener("touchmove", e => {
+    if(touchStart) touchCurrent = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+});
+canvas.addEventListener("touchend", () => { touchStart = null; touchCurrent = null; });
+
+function update() {
+    // Stamina & Sprint
+    let attemptingSprint = keys["Shift"] || isSprinting;
+    if (attemptingSprint && myPlayer.stamina > 0) {
+        myPlayer.speed = myPlayer.sprintSpeed;
+        myPlayer.stamina -= 0.5;
+    } else {
+        myPlayer.speed = myPlayer.baseSpeed;
+        if (myPlayer.stamina < myPlayer.maxStamina) myPlayer.stamina += 0.2;
+    }
+    staminaFill.style.width = myPlayer.stamina + "%";
+
+    // Déplacement
+    let oldX = myPlayer.x;
+    let oldY = myPlayer.y;
+
+    if(keys["ArrowUp"] || keys["z"]) myPlayer.y -= myPlayer.speed;
+    if(keys["ArrowDown"] || keys["s"]) myPlayer.y += myPlayer.speed;
+    if(keys["ArrowLeft"] || keys["q"]) myPlayer.x -= myPlayer.speed;
+    if(keys["ArrowRight"] || keys["d"]) myPlayer.x += myPlayer.speed;
+
+    if (touchStart && touchCurrent) {
+        let dx = touchCurrent.x - touchStart.x;
+        let dy = touchCurrent.y - touchStart.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist > 5) {
+            myPlayer.x += (dx / dist) * myPlayer.speed;
+            myPlayer.y += (dy / dist) * myPlayer.speed;
+        }
+    }
+
+    myPlayer.x = Math.max(0, Math.min(canvas.width - myPlayer.size, myPlayer.x));
+    myPlayer.y = Math.max(0, Math.min(canvas.height - myPlayer.size, myPlayer.y));
+
+    // Si on a bougé, on prévient le serveur
+    if (oldX !== myPlayer.x || oldY !== myPlayer.y) {
+        socket.emit('playerMovement', { x: myPlayer.x, y: myPlayer.y });
+    }
+}
+
+function drawMiniMap() {
+    const mapSize = 120;
+    const ratioX = mapSize / canvas.width;
+    const ratioY = mapSize / canvas.height;
+    const margin = 20;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+    ctx.fillRect(canvas.width - mapSize - margin, canvas.height - mapSize - margin, mapSize, mapSize);
+    
+    // Moi sur map
+    ctx.fillStyle = "blue"; 
+    ctx.fillRect(canvas.width - mapSize - margin + (myPlayer.x * ratioX), canvas.height - mapSize - margin + (myPlayer.y * ratioY), 4, 4);
+
+    // Les autres sur map
+    for (let id in otherPlayers) {
+        ctx.fillStyle = "white";
+        ctx.fillRect(canvas.width - mapSize - margin + (otherPlayers[id].x * ratioX), canvas.height - mapSize - margin + (otherPlayers[id].y * ratioY), 3, 3);
+    }
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    // Dessiner les autres joueurs
+    for (let id in otherPlayers) {
+        const p = otherPlayers[id];
+        ctx.fillStyle = "white"; // Joueurs adverses en blanc
+        ctx.fillRect(p.x, p.y, 30, 30);
+    }
+
+    // Dessiner mon joueur
+    ctx.fillStyle = "cyan"; // Toi tu es en bleu/cyan
+    ctx.fillRect(myPlayer.x, myPlayer.y, myPlayer.size, myPlayer.size);
+
+    // Joystick Visuel
+    if (touchStart && touchCurrent) {
+        ctx.beginPath();
+        ctx.arc(touchStart.x, touchStart.y, 40, 0, Math.PI*2);
+        ctx.strokeStyle = "rgba(255,255,255,0.3)";
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(touchCurrent.x, touchCurrent.y, 20, 0, Math.PI*2);
+        ctx.fillStyle = "rgba(255,255,255,0.5)";
+        ctx.fill();
+    }
+    drawMiniMap();
+}
+
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
